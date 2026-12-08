@@ -123,19 +123,16 @@ export const budgetApi = {
       }
     }
   },
+  
   incomes: {
     create: async (incomeData: {
       amount: number;
       type: string;
-      description?: string;
       familyMemberId: string;
       date?: string;
     }) => {
       try {
-        const response = await api.post('/incomes', {
-          ...incomeData,
-          FamilyMemberId: incomeData.familyMemberId // Приводим к нужному регистру
-        });
+        const response = await api.post('/incomes', incomeData);
         return response.data;
       } catch (error) {
         console.error('Income creation failed:', error);
@@ -149,13 +146,16 @@ export const budgetApi = {
       familyMemberId?: string;
     }) => {
       try {
-        // Преобразуем параметры для бэкенда
         const params = {
           memberId: filters?.familyMemberId,
-          startDate: filters?.startDate ? new Date(filters.startDate) : null,
-          endDate: filters?.endDate ? new Date(filters.endDate) : null
+          startDate: filters?.startDate
+            ? new Date(filters.startDate)
+            : null,
+          endDate: filters?.endDate
+            ? new Date(filters.endDate)
+            : null
         };
-        
+
         const response = await api.get('/incomes', { params });
         return response.data;
       } catch (error) {
@@ -164,11 +164,15 @@ export const budgetApi = {
       }
     },
 
-    update: async (id: string, updates: {
-      amount?: number;
-      type?: string; // Изменено с source на type
-      description?: string;
-    }) => {
+    update: async (
+      id: string,
+      updates: {
+        amount: number;
+        type: string;
+        familyMemberId: string;
+        date: string;
+      }
+    ) => {
       try {
         const response = await api.put(`/incomes/${id}`, updates);
         return response.data;

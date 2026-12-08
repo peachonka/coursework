@@ -1,9 +1,8 @@
+
 using BudgetApi.Models;
 using BudgetApi.Data;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using System.Numerics;
-using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
 
 namespace BudgetApi.Controllers
 {
@@ -29,7 +28,7 @@ namespace BudgetApi.Controllers
             {
                 IQueryable<Income> query = _context.Incomes
                     .Include(i => i.FamilyMember);
-                    
+
                 if (!string.IsNullOrEmpty(memberId))
                     query = query.Where(i => i.FamilyMemberId == memberId);
 
@@ -39,8 +38,7 @@ namespace BudgetApi.Controllers
                 if (endDate.HasValue)
                     query = query.Where(i => i.Date <= endDate.Value.ToUniversalTime());
 
-                var result = await query.ToListAsync();
-                return Ok(result);
+                return Ok(await query.ToListAsync());
             }
             catch (Exception ex)
             {
@@ -53,6 +51,23 @@ namespace BudgetApi.Controllers
         public async Task<ActionResult<Income>> PostIncome(
             [FromBody] IncomeCreateDto incomeDto)
         {
+            if (incomeDto.Amount <= 0)
+                return BadRequest("Сумма дохода должна быть больше нуля.");
+
+            var member = await _context.FamilyMembers
+                .FirstOrDefaultAsync(m => m.Id == incomeDto.FamilyMemberId);
+
+            if (member == null)
+                return NotFound("Участник семьи не найден.");
+
+            var account = await _context.Accounts
+                .FirstOrDefaultAsync(a =>
+                    a.FamilyId == member.FamilyId &&
+                    a.AccountType == 0);
+
+            if (account == null)
+                return NotFound("Основной счёт семьи не найден.");
+
             var income = new Income
             {
                 Id = Guid.NewGuid().ToString(),
@@ -62,32 +77,111 @@ namespace BudgetApi.Controllers
                 Date = incomeDto.Date
             };
 
-        var account = await _context.Accounts
-            .FirstOrDefaultAsync(a => a.AccountType == 0);
-
-            if (account != null) account.Balance += incomeDto.Amount;
+            account.Balance += incomeDto.Amount;
 
             _context.Incomes.Add(income);
-            await _context.SaveChangesAsync();            
 
-            return CreatedAtAction(nameof(GetIncomes), new { id = income.Id }, income);
+            await _context.SaveChangesAsync();
+
+            return Ok(income);
+        }
+
+        // PUT: api/incomes/{id}
+        [HttpPut("{id}")]
+        public async Task<ActionResult<Income>> UpdateIncome(
+            string id,
+            [FromBody] IncomeUpdateDto incomeDto)
+        {
+            if (incomeDto.Amount <= 0)
+                return BadRequest("Сумма дохода должна быть больше нуля.");
+
+            var income = await _context.Incomes
+                .Include(i => i.FamilyMember)
+                .FirstOrDefaultAsync(i => i.Id == id);
+
+            if (income == null)
+                return NotFound("Доход не найден.");
+
+            var newMember = await _context.FamilyMembers
+                .FirstOrDefaultAsync(m => m.Id == incomeDto.FamilyMemberId);
+
+            if (newMember == null)
+                return NotFound("Участник семьи не найден.");
+
+            if (income.FamilyMember == null ||
+                income.FamilyMember.FamilyId != newMember.FamilyId)
+            {
+                return BadRequest(
+                    "Нельзя перенести доход в другую семью.");
+            }
+
+            var account = await _context.Accounts
+                .FirstOrDefaultAsync(a =>
+                    a.FamilyId == newMember.FamilyId &&
+                    a.AccountType == 0);
+
+            if (account == null)
+                return NotFound("Основной счёт семьи не найден.");
+
+            // Корректируем баланс на разницу между старой и новой суммой.
+            account.Balance += incomeDto.Amount - income.Amount;
+
+            income.Amount = incomeDto.Amount;
+            income.Type = incomeDto.Type;
+            income.Date = incomeDto.Date;
+            income.FamilyMemberId = incomeDto.FamilyMemberId;
+
+            await _context.SaveChangesAsync();
+
+            return Ok(income);
+        }
+
+        // DELETE: api/incomes/{id}
+        [HttpDelete("{id}")]
+        public async Task<IActionResult> DeleteIncome(string id)
+        {
+            var income = await _context.Incomes
+                .Include(i => i.FamilyMember)
+                .FirstOrDefaultAsync(i => i.Id == id);
+
+            if (income == null)
+                return NotFound("Доход не найден.");
+
+            if (income.FamilyMember == null)
+                return BadRequest("Не найден участник семьи для этого дохода.");
+
+            var account = await _context.Accounts
+                .FirstOrDefaultAsync(a =>
+                    a.FamilyId == income.FamilyMember.FamilyId &&
+                    a.AccountType == 0);
+
+            if (account == null)
+                return NotFound("Основной счёт семьи не найден.");
+
+            // При удалении дохода отменяем его влияние на баланс.
+            account.Balance -= income.Amount;
+
+            _context.Incomes.Remove(income);
+
+            await _context.SaveChangesAsync();
+
+            return NoContent();
         }
     }
-}
 
-public class IncomeCreateDto
-{
-    public decimal Amount { get; set; }
-    public required string Type { get; set; }
-    public required string FamilyMemberId { get; set; }
-    public DateTime Date { get; set; }
-}
-
-public class IncomeResponseDto
+    public class IncomeCreateDto
     {
-        public string Id { get; set; } = null!;
         public decimal Amount { get; set; }
-        public string Type { get; set; } = null!;
+        public required string Type { get; set; }
+        public required string FamilyMemberId { get; set; }
         public DateTime Date { get; set; }
-        public FamilyMember? FamilyMember { get; set; }
     }
+
+    public class IncomeUpdateDto
+    {
+        public decimal Amount { get; set; }
+        public required string Type { get; set; }
+        public required string FamilyMemberId { get; set; }
+        public DateTime Date { get; set; }
+    }
+}
