@@ -193,81 +193,78 @@ export const budgetApi = {
     }
   },
 
-  // Аналогичные исправления для expenses
-  expenses: {
-    create: async (expenseData: {
-      amount: number;
-      category: string;
-      description?: string;
-      familyMemberId: string;
-      isPlanned?: boolean;
-      accountType: number;
-      date?: string;
-    }) => {
-      try {
-        const response = await api.post('/expenses', {
-          ...expenseData,
-          FilterMemberId: expenseData.familyMemberId
-        });
-        return response.data;
-      } catch (error) {
-        console.error('Expense creation failed:', error);
-        throw error;
-      }
-    },
+ 
+expenses: {
+  create: async (expenseData: {
+    amount: number;
+    category: string;
+    description?: string;
+    familyMemberId: string;
+    isPlanned: boolean;
+    accountType: number;
+    date: string;
+  }) => {
+    const { data } = await api.post('/expenses', {
+      ...expenseData,
+      FamilyMemberId: expenseData.familyMemberId,
+      AccountType: expenseData.accountType,
+      IsPlanned: expenseData.isPlanned
+    });
 
-    getAll: async (filters?: {
-      startDate?: string;
-      endDate?: string;
-      category?: string;
-      familyMemberId?: string;
-      isPlanned?: boolean;
-    }) => {
-      try {
-        const params = {
-          category: filters?.category,
-          memberId: filters?.familyMemberId,
-          isPlanned: filters?.isPlanned,
-          startDate: filters?.startDate ? new Date(filters.startDate) : null,
-          endDate: filters?.endDate ? new Date(filters.endDate) : null
-        };
-        
-        const response = await api.get('/expenses', { params });
-        return response.data;
-      } catch (error) {
-        console.error('Failed to fetch expenses:', error);
-        throw error;
-      }
-    },
+    return data;
+  },
 
-    update: async (id: string, updates: {
-      amount?: number;
-      category?: string;
-      description?: string;
-      isPlanned?: boolean;
-    }) => {
-      try {
-        const response = await api.put(`/expenses/${id}`, updates);
-        return response.data;
-      } catch (error) {
-        console.error('Expense update failed:', error);
-        throw error;
-      }
-    },
+  getAll: async (filters?: {
+    startDate?: string;
+    endDate?: string;
+    category?: string;
+    familyMemberId?: string;
+    isPlanned?: boolean;
+  }) => {
+    const params = {
+      category: filters?.category,
+      memberId: filters?.familyMemberId,
+      isPlanned: filters?.isPlanned,
+      startDate: filters?.startDate
+        ? new Date(filters.startDate)
+        : null,
+      endDate: filters?.endDate
+        ? new Date(filters.endDate)
+        : null
+    };
 
-    complete: (expenseId: string) => 
+    const { data } = await api.get('/expenses', { params });
+    return data;
+  },
+
+  update: async (id: string, updates: {
+    amount: number;
+    category: string;
+    description?: string;
+    familyMemberId: string;
+    isPlanned: boolean;
+    accountType: number;
+    date: string;
+  }) => {
+    const { data } = await api.put(`/expenses/${id}`, {
+      ...updates,
+      FamilyMemberId: updates.familyMemberId,
+      AccountType: updates.accountType,
+      IsPlanned: updates.isPlanned
+    });
+
+    return data;
+  },
+
+  complete: (expenseId: string) =>
     api.patch(`/expenses/${expenseId}/complete`),
 
-    delete: async (id: string) => {
-      try {
-        const response = await api.delete(`/expenses/${id}`);
-        return response.data;
-      } catch (error) {
-        console.error('Expense deletion failed:', error);
-        throw error;
-      }
-    }
+  delete: async (id: string) => {
+    const { data } = await api.delete(`/expenses/${id}`);
+    return data;
   }
+}
+
 };
 
 export const reportApi = {

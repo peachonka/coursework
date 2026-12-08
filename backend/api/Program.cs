@@ -1,3 +1,4 @@
+
 using BudgetApi.Data;
 using BudgetApi.Models;
 using BudgetApi.Services;
@@ -9,20 +10,26 @@ using System.Text;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// CORS
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("AllowFrontend", policy =>
     {
-        policy.WithOrigins("http://localhost:5173") 
+        policy.WithOrigins("http://localhost:5173")
               .AllowAnyMethod()
               .AllowAnyHeader()
               .AllowCredentials();
     });
 });
 
+// Database
 builder.Services.AddDbContext<AppDbContext>(options =>
-    options.UseSqlite(builder.Configuration.GetConnectionString("DefaultConnection")));
+    options.UseSqlite(
+        builder.Configuration.GetConnectionString("DefaultConnection")
+    )
+);
 
+// Services
 builder.Services.AddScoped<IAuthService, AuthService>();
 builder.Services.AddSingleton<IPasswordHasher, BCryptPasswordHasher>();
 builder.Services.AddSingleton<ITokenGenerator, JwtTokenGenerator>();
@@ -30,6 +37,7 @@ builder.Services.AddScoped<IFamilyService, FamilyService>();
 builder.Services.AddScoped<INotificationService, NotificationService>();
 builder.Services.AddScoped<IUserService, UserService>();
 
+// JWT
 var jwtSettings = builder.Configuration.GetSection("Jwt");
 var key = Encoding.ASCII.GetBytes(jwtSettings["Key"]!);
 
@@ -44,35 +52,46 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             ValidateAudience = false,
             ValidateLifetime = true
         };
+
         options.Events = new JwtBearerEvents
         {
             OnMessageReceived = context =>
             {
-                // Пробуем получить токен из куки
+                // Получение токена из cookie
                 context.Token = context.Request.Cookies["jwt_token"];
-                
-                // Если нет в куках, пробуем из заголовка Authorization
+
+                // Если cookie отсутствует, проверяем Authorization
                 if (string.IsNullOrEmpty(context.Token))
                 {
-                    var authHeader = context.Request.Headers["Authorization"].FirstOrDefault();
+                    var authHeader = context.Request.Headers["Authorization"]
+                        .FirstOrDefault();
+
                     if (authHeader?.StartsWith("Bearer ") == true)
                     {
-                        context.Token = authHeader.Substring("Bearer ".Length).Trim();
+                        context.Token = authHeader
+                            .Substring("Bearer ".Length)
+                            .Trim();
                     }
                 }
-                
+
                 return Task.CompletedTask;
             }
         };
     });
 
-
+// Controllers
 builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
+
+// Swagger
 builder.Services.AddSwaggerGen(c =>
 {
-    c.SwaggerDoc("v1", new OpenApiInfo { Title = "Budget API", Version = "v1" });
-    
+    c.SwaggerDoc("v1", new OpenApiInfo
+    {
+        Title = "Budget API",
+        Version = "v1"
+    });
+
     var securityScheme = new OpenApiSecurityScheme
     {
         Name = "JWT Authentication",
@@ -87,43 +106,54 @@ builder.Services.AddSwaggerGen(c =>
             Type = ReferenceType.SecurityScheme
         }
     };
-    
-    c.AddSecurityDefinition(securityScheme.Reference.Id, securityScheme);
+
+    c.AddSecurityDefinition(
+        securityScheme.Reference.Id,
+        securityScheme
+    );
+
     c.AddSecurityRequirement(new OpenApiSecurityRequirement
     {
-        { securityScheme, Array.Empty<string>() }
+        {
+            securityScheme,
+            Array.Empty<string>()
+        }
     });
 });
 
 var app = builder.Build();
 
-// Конфигурация middleware
-if (app.Environment.IsDevelopment())
+// Применяем миграции один раз при запуске приложения
+using (var scope = app.Services.CreateScope())
 {
-    app.UseSwagger();
-    app.UseSwaggerUI();
+    var dbContext = scope.ServiceProvider
+        .GetRequiredService<AppDbContext>();
+
+    dbContext.Database.Migrate();
 }
 
-app.Use(async (context, next) =>
-{
-    using var scope = app.Services.CreateScope();
-    var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-    dbContext.Database.Migrate(); // Применит миграции при старте
-    await next(context);
-});
-
-app.UseAuthentication();
-app.UseAuthorization();
-app.UseCors("AllowFrontend");
-
-app.MapControllers();
+// Swagger включён для удобства тестирования API.
+// Для production-развёртывания его лучше ограничить Development.
+app.UseSwagger();
 
 app.UseSwaggerUI(c =>
 {
-    c.SwaggerEndpoint("/swagger/v1/swagger.json", "Budget API V1");
+    c.SwaggerEndpoint(
+        "/swagger/v1/swagger.json",
+        "Budget API V1"
+    );
+
     c.ConfigObject.AdditionalItems["requestCredentials"] = "include";
     c.OAuthClientId("swagger-ui");
     c.OAuthAppName("Swagger UI");
 });
+
+// CORS должен выполняться до аутентификации и авторизации
+app.UseCors("AllowFrontend");
+
+app.UseAuthentication();
+app.UseAuthorization();
+
+app.MapControllers();
 
 app.Run();
