@@ -1,3 +1,4 @@
+
 using BudgetApi.Models;
 using Microsoft.AspNetCore.Authorization;
 using BudgetApi.Data;
@@ -14,9 +15,12 @@ public class AuthController : ControllerBase
     private readonly IAuthService _authService;
     private readonly IFamilyService _familyService;
 
-    public AuthController(AppDbContext context, IAuthService authService, IFamilyService familyService)
+    public AuthController(
+        AppDbContext context,
+        IAuthService authService,
+        IFamilyService familyService)
     {
-        _context = context; 
+        _context = context;
         _authService = authService;
         _familyService = familyService;
     }
@@ -25,7 +29,24 @@ public class AuthController : ControllerBase
     public async Task<IActionResult> Register(RegisterDto registerDto)
     {
         var user = await _authService.Register(registerDto);
-        return Ok(new { user.Id });
+
+        var token = await _authService.Login(new LoginDto
+        {
+            Email = registerDto.Email,
+            Password = registerDto.Password
+        });
+
+        SetAuthCookie(token);
+
+        return Ok(new
+        {
+            token,
+            user = new
+            {
+                id = user.Id,
+                email = user.Email
+            }
+        });
     }
 
     [HttpPost("login")]
@@ -33,40 +54,51 @@ public class AuthController : ControllerBase
     {
         var token = await _authService.Login(loginDto);
 
-        Response.Cookies.Append("jwt_token", token, new CookieOptions
-        {
-            HttpOnly = true,
-            Secure = true, // Для localhost можно false, в production - true
-            SameSite = SameSiteMode.None,
-            Expires = DateTime.UtcNow.AddDays(1),
-            Path = "/",
-            Domain = "localhost" // Для локальной разработки
-        });
+        SetAuthCookie(token);
 
         return Ok(new { token });
     }
 
     [HttpGet("me")]
+    [Authorize]
     public async Task<IActionResult> GetCurrentUser()
     {
         var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
-        var user = await _context.Users // Теперь _context доступен
+
+        var user = await _context.Users
             .FirstOrDefaultAsync(u => u.Id == userId);
 
-        if (user == null) return NotFound();
+        if (user == null)
+            return NotFound();
 
         return Ok(new
         {
             id = user.Id,
-            email = user.Email,
+            email = user.Email
         });
     }
-    
+
     [HttpPost("logout")]
     [Authorize]
     public IActionResult Logout()
     {
-        Response.Cookies.Delete("jwt_token");
+        Response.Cookies.Delete("jwt_token", new CookieOptions
+        {
+            Path = "/"
+        });
+
         return Ok(new { message = "Logged out successfully" });
+    }
+
+    private void SetAuthCookie(string token)
+    {
+        Response.Cookies.Append("jwt_token", token, new CookieOptions
+        {
+            HttpOnly = true,
+            Secure = Request.IsHttps,
+            SameSite = SameSiteMode.Lax,
+            Expires = DateTime.UtcNow.AddDays(1),
+            Path = "/"
+        });
     }
 }
