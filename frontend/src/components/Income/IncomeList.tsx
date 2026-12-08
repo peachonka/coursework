@@ -1,5 +1,6 @@
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { useOutletContext } from 'react-router-dom';
 import { DateRange, Income } from '../../types';
 import { budgetApi } from '../../api';
 import {
@@ -13,17 +14,21 @@ import { formatDateToString } from '../../utils/dateUtils';
 import IncomeForm from './IncomeForm';
 import FilterForm from '../shared/FilterForm';
 
-const IncomeList: React.FC = () => {
-  const [isAddingIncome, setIsAddingIncome] = useState(false);
-  const [isEditingIncome, setIsEditingIncome] = useState(false);
-  const [showFilter, setShowFilter] = useState(false);
+interface LayoutContext {
+  refreshFamilyBalance: () => Promise<void>;
+}
 
-  const [dateRange, setDateRange] = useState<DateRange | undefined>();
+const IncomeList: React.FC = () => {
+  const { refreshFamilyBalance } = useOutletContext<LayoutContext>();
+
+  const [isAddingIncome, setIsAddingIncome] = useState(false);
+  const [editingIncome, setEditingIncome] = useState<Income | null>(null);
+  const [showFilter, setShowFilter] = useState(false);
+  const [dateRange, setDateRange] = useState<DateRange | undefined>(undefined);
   const [incomes, setIncomes] = useState<Income[]>([]);
   const [selectedIncomeId, setSelectedIncomeId] = useState<string | null>(null);
-  const [isDeleting, setIsDeleting] = useState(false);
 
-  const fetchIncomes = useCallback(async () => {
+  const fetchIncomes = async () => {
     try {
       const params = {
         startDate: dateRange?.startDate?.toISOString(),
@@ -32,24 +37,18 @@ const IncomeList: React.FC = () => {
 
       const data = await budgetApi.incomes.getAll(params);
       setIncomes(data);
-
-      setSelectedIncomeId((currentId) =>
-        currentId && data.some((income: Income) => income.id === currentId)
-          ? currentId
-          : null
-      );
     } catch (error) {
-      console.error('Failed to fetch incomes:', error);
+      console.error('Ошибка при загрузке доходов:', error);
     }
-  }, [dateRange]);
+  };
 
   useEffect(() => {
     fetchIncomes();
-  }, [fetchIncomes]);
+  }, [dateRange]);
 
-  const selectedIncome = incomes.find(
-    (income) => income.id === selectedIncomeId
-  );
+  const handleToggleFilter = () => {
+    setShowFilter(!showFilter);
+  };
 
   const handleFilterApply = (range: DateRange | undefined) => {
     setDateRange(range);
@@ -57,47 +56,47 @@ const IncomeList: React.FC = () => {
     setSelectedIncomeId(null);
   };
 
-  const handleDeleteIncome = async () => {
-    if (!selectedIncome) return;
+  const handleFormSaved = async () => {
+    setIsAddingIncome(false);
+    setEditingIncome(null);
+    setSelectedIncomeId(null);
 
-    const confirmed = window.confirm(
-      `Удалить доход на сумму ${selectedIncome.amount.toLocaleString()} ₽?`
-    );
+    await fetchIncomes();
+    await refreshFamilyBalance();
+  };
 
-    if (!confirmed) return;
+  const handleDelete = async () => {
+    if (!selectedIncomeId) return;
+
+    if (!window.confirm('Вы действительно хотите удалить выбранный доход?')) {
+      return;
+    }
 
     try {
-      setIsDeleting(true);
-
-      await budgetApi.incomes.delete(selectedIncome.id);
-
-      setIncomes((current) =>
-        current.filter((income) => income.id !== selectedIncome.id)
-      );
+      await budgetApi.incomes.delete(selectedIncomeId);
 
       setSelectedIncomeId(null);
+
+      await fetchIncomes();
+      await refreshFamilyBalance();
     } catch (error) {
-      console.error('Failed to delete income:', error);
-      alert('Не удалось удалить доход. Попробуйте ещё раз.');
-    } finally {
-      setIsDeleting(false);
+      console.error('Ошибка при удалении дохода:', error);
+      alert('Не удалось удалить доход');
     }
   };
 
-  const handleEditIncome = () => {
-    if (!selectedIncome) return;
-    setIsEditingIncome(true);
-  };
+  const handleEdit = () => {
+    if (!selectedIncomeId) return;
 
-  const handleFormSaved = async () => {
-    setIsAddingIncome(false);
-    setIsEditingIncome(false);
-    setSelectedIncomeId(null);
-    await fetchIncomes();
+    const income = incomes.find(item => item.id === selectedIncomeId);
+
+    if (income) {
+      setEditingIncome(income);
+    }
   };
 
   const totalIncome = incomes.reduce(
-    (sum, income) => sum + income.amount,
+    (sum: number, income: Income) => sum + income.amount,
     0
   );
 
@@ -111,12 +110,12 @@ const IncomeList: React.FC = () => {
 
         <div className="flex flex-wrap items-center gap-2">
           <button
-            onClick={() => setShowFilter(!showFilter)}
-            className={`flex items-center px-3 py-2 rounded-md transition-colors ${
+            onClick={handleToggleFilter}
+            className={`flex items-center px-3 py-2 ${
               showFilter
                 ? 'bg-blue-600 text-white'
-                : 'bg-gray-200 text-gray-700 hover:bg-gray-300'
-            }`}
+                : 'bg-gray-200 text-gray-700'
+            } rounded-md hover:bg-opacity-90 transition-colors`}
           >
             <FilterIcon size={16} className="mr-1" />
             Фильтр
@@ -124,9 +123,8 @@ const IncomeList: React.FC = () => {
 
           <button
             onClick={() => {
-              setSelectedIncomeId(null);
+              setEditingIncome(null);
               setIsAddingIncome(true);
-              setIsEditingIncome(false);
             }}
             className="flex items-center px-3 py-2 bg-green-500 text-white rounded-md hover:bg-green-600 transition-colors"
           >
@@ -135,21 +133,21 @@ const IncomeList: React.FC = () => {
           </button>
 
           <button
-            onClick={handleDeleteIncome}
-            disabled={!selectedIncome || isDeleting}
-            title="Удалить выбранный доход"
-            className="flex items-center justify-center p-2 rounded-md bg-red-500 text-white hover:bg-red-600 transition-colors disabled:bg-gray-200 disabled:text-gray-400 disabled:cursor-not-allowed"
+            onClick={handleEdit}
+            disabled={!selectedIncomeId}
+            title="Редактировать доход"
+            className="p-2 rounded-md bg-blue-500 text-white hover:bg-blue-600 disabled:bg-gray-200 disabled:text-gray-400 disabled:cursor-not-allowed"
           >
-            <Trash2Icon size={20} />
+            <PencilIcon size={18} />
           </button>
 
           <button
-            onClick={handleEditIncome}
-            disabled={!selectedIncome}
-            title="Редактировать выбранный доход"
-            className="flex items-center justify-center p-2 rounded-md bg-blue-500 text-white hover:bg-blue-600 transition-colors disabled:bg-gray-200 disabled:text-gray-400 disabled:cursor-not-allowed"
+            onClick={handleDelete}
+            disabled={!selectedIncomeId}
+            title="Удалить доход"
+            className="p-2 rounded-md bg-red-500 text-white hover:bg-red-600 disabled:bg-gray-200 disabled:text-gray-400 disabled:cursor-not-allowed"
           >
-            <PencilIcon size={20} />
+            <Trash2Icon size={18} />
           </button>
         </div>
       </div>
@@ -162,17 +160,13 @@ const IncomeList: React.FC = () => {
         />
       )}
 
-      {isAddingIncome && (
+      {(isAddingIncome || editingIncome) && (
         <IncomeForm
-          onClose={() => setIsAddingIncome(false)}
-          onSaved={handleFormSaved}
-        />
-      )}
-
-      {isEditingIncome && selectedIncome && (
-        <IncomeForm
-          income={selectedIncome}
-          onClose={() => setIsEditingIncome(false)}
+          income={editingIncome || undefined}
+          onClose={() => {
+            setIsAddingIncome(false);
+            setEditingIncome(null);
+          }}
           onSaved={handleFormSaved}
         />
       )}
@@ -192,11 +186,7 @@ const IncomeList: React.FC = () => {
 
         {incomes.length === 0 ? (
           <div className="text-center py-8">
-            <BanknoteIcon
-              size={40}
-              className="mx-auto text-gray-300 mb-3"
-            />
-
+            <BanknoteIcon size={40} className="mx-auto text-gray-300 mb-3" />
             <p className="text-gray-500">Записи о доходах отсутствуют</p>
 
             <button
@@ -214,15 +204,12 @@ const IncomeList: React.FC = () => {
                   <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
                     Дата
                   </th>
-
                   <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
                     Тип
                   </th>
-
                   <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
                     Сумма
                   </th>
-
                   <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
                     Член семьи
                   </th>
@@ -230,47 +217,40 @@ const IncomeList: React.FC = () => {
               </thead>
 
               <tbody className="bg-white divide-y divide-gray-200">
-                {incomes.map((income) => {
-                  const isSelected = selectedIncomeId === income.id;
+                {incomes.map((income) => (
+                  <tr
+                    key={income.id}
+                    onClick={() => setSelectedIncomeId(
+                      selectedIncomeId === income.id ? null : income.id
+                    )}
+                    className={`cursor-pointer transition-colors ${
+                      selectedIncomeId === income.id
+                        ? 'bg-green-100'
+                        : 'hover:bg-gray-50'
+                    }`}
+                  >
+                    <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
+                      {formatDateToString(new Date(income.date))}
+                    </td>
 
-                  return (
-                    <tr
-                      key={income.id}
-                      onClick={() =>
-                        setSelectedIncomeId(
-                          isSelected ? null : income.id
-                        )
-                      }
-                      aria-selected={isSelected}
-                      className={`cursor-pointer transition-colors ${
-                        isSelected
-                          ? 'bg-green-100 hover:bg-green-100'
-                          : 'hover:bg-gray-50'
-                      }`}
-                    >
-                      <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
-                        {formatDateToString(new Date(income.date))}
-                      </td>
+                    <td className="px-6 py-4 whitespace-nowrap">
+                      <span className="px-2 py-1 inline-flex text-xs leading-5 font-semibold rounded-full bg-green-100 text-green-800 capitalize">
+                        {income.type}
+                      </span>
+                    </td>
 
-                      <td className="px-6 py-4 whitespace-nowrap">
-                        <span className="px-2 py-1 inline-flex text-xs leading-5 font-semibold rounded-full bg-green-100 text-green-800 capitalize">
-                          {income.type}
-                        </span>
-                      </td>
+                    <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-green-600">
+                      +{income.amount.toLocaleString()} ₽
+                    </td>
 
-                      <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-green-600">
-                        +{income.amount.toLocaleString()} ₽
-                      </td>
-
-                      <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900">
-                        {income.familyMember?.name ?? 'Не указан'}
-                        {income.familyMember?.relationshipType
-                          ? ` (${income.familyMember.relationshipType})`
-                          : ''}
-                      </td>
-                    </tr>
-                  );
-                })}
+                    <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900">
+                      {income.familyMember?.name}
+                      {income.familyMember?.relationshipType
+                        ? ` (${income.familyMember.relationshipType})`
+                        : ''}
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>

@@ -1,11 +1,10 @@
-import React, { useEffect, useState } from 'react';
-import { Outlet } from 'react-router-dom';
+
+import React, { useCallback, useEffect, useState } from 'react';
+import { Outlet, useNavigate } from 'react-router-dom';
 import Sidebar from './Sidebar';
 import { FamilyMember } from '../../types';
 import { budgetApi, familyApi } from '../../api';
-import { useNavigate } from 'react-router-dom';
 import { Menu, Loader2Icon } from 'lucide-react';
-
 
 const AppLayout: React.FC = () => {
   const [familyId, setCurrentFamilyId] = useState<string>('');
@@ -14,23 +13,23 @@ const AppLayout: React.FC = () => {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [totalFamilyBalance, setTotalFamilyBalance] = useState<number>(0);
   const [incomingRequests, setIncomingRequests] = useState<any[]>([]);
-  
 
   const navigate = useNavigate();
 
-  // Функция для получения баланса семьи
-  const fetchFamilyBalance = async (fid: string) => {
+  // Получение актуального общего баланса семьи
+  const fetchFamilyBalance = useCallback(async (fid: string) => {
     try {
       const accounts = await budgetApi.accounts.getFamilyAccounts(fid);
-      const total = accounts.reduce((sum, acc) => sum + acc.balance, 0);
+      const total = accounts.reduce(
+        (sum, acc) => sum + Number(acc.balance || 0),
+        0
+      );
       setTotalFamilyBalance(total);
     } catch (error) {
       console.error('Ошибка при получении баланса:', error);
-      setTotalFamilyBalance(0);
     }
-  };
+  }, []);
 
-  // Основной эффект для проверки пользователя и семьи
   useEffect(() => {
     let isMounted = true;
 
@@ -39,19 +38,18 @@ const AppLayout: React.FC = () => {
         const memberResponse = (await familyApi.getCurrentMember()).data;
         const familyResponse = (await familyApi.getCurrentFamily()).data;
         const incomingRes = await familyApi.getIncomingRequests();
+
+        if (!isMounted) return;
+
         setIncomingRequests(incomingRes);
 
-        if (isMounted) {
-          if (!memberResponse.isMember || !familyResponse.hasFamily) {
-            navigate('/families/create');
-            return;
-          }
-
-          setCurrentMember(memberResponse.member);
-          const currentFamilyId = familyResponse.family.id;
-          setCurrentFamilyId(currentFamilyId);
-          fetchFamilyBalance(currentFamilyId); // Получаем баланс сразу после установки familyId
+        if (!memberResponse.isMember || !familyResponse.hasFamily) {
+          navigate('/families/create');
+          return;
         }
+
+        setCurrentMember(memberResponse.member);
+        setCurrentFamilyId(familyResponse.family.id);
       } catch (err) {
         if (isMounted) {
           console.error('Ошибка при проверке семьи:', err);
@@ -71,43 +69,51 @@ const AppLayout: React.FC = () => {
     };
   }, [navigate]);
 
-  // Обновляем баланс при изменении familyId
+  // Загружаем баланс при установке или изменении familyId
   useEffect(() => {
     if (familyId) {
       fetchFamilyBalance(familyId);
     }
-  }, [familyId]);
+  }, [familyId, fetchFamilyBalance]);
 
-   if (isLoading) {
+  // Функция, которую страницы могут вызывать после изменения доходов/расходов
+  const refreshFamilyBalance = useCallback(async () => {
+    if (familyId) {
+      await fetchFamilyBalance(familyId);
+    }
+  }, [familyId, fetchFamilyBalance]);
+
+  if (isLoading) {
     return (
       <div className="flex justify-center items-center h-screen">
-        <Loader2Icon className='animate-spin text-blue-500' size={32} />
+        <Loader2Icon className="animate-spin text-blue-500" size={32} />
       </div>
     );
   }
 
   return (
     <div className="flex h-screen overflow-hidden bg-gray-50">
-      {/* Боковая панель */}
       <div className={`
         left-0 z-40 absolute
-        ${isSidebarOpen ? 'flex' : 'hidden'} 
+        ${isSidebarOpen ? 'flex' : 'hidden'}
         md:flex md:relative w-64 bg-white h-full
       `}>
-        <Sidebar currentMember={currentMember} isLoading={isLoading} incomingCnt={incomingRequests.length} handleClose={() => setIsSidebarOpen(false)} />
+        <Sidebar
+          currentMember={currentMember}
+          isLoading={isLoading}
+          incomingCnt={incomingRequests.length}
+          handleClose={() => setIsSidebarOpen(false)}
+        />
       </div>
 
-      {/* Затемнение фона */}
       {isSidebarOpen && (
-        <div 
+        <div
           className="fixed inset-0 bg-black bg-opacity-50 z-30 md:hidden"
           onClick={() => setIsSidebarOpen(false)}
         />
       )}
 
-      {/* Основное содержимое */}
       <div className="flex flex-col flex-1 overflow-hidden">
-        {/* Шапка */}
         <header className="bg-white shadow-sm z-10 h-20">
           <div className="px-4 py-3 sm:px-6 flex items-center md:justify-end justify-between">
             <button
@@ -116,20 +122,24 @@ const AppLayout: React.FC = () => {
             >
               <Menu size={24} />
             </button>
+
             <div className="flex items-center space-x-4">
               <div className="text-right">
-                <div className="text-sm font-medium text-gray-600">Общий баланс</div>
-                <div className={`text-xl font-bold ${totalFamilyBalance >= 0 ? 'text-green-600' : 'text-red-600'}`}>
+                <div className="text-sm font-medium text-gray-600">
+                  Общий баланс
+                </div>
+                <div className={`text-xl font-bold ${
+                  totalFamilyBalance >= 0 ? 'text-green-600' : 'text-red-600'
+                }`}>
                   {totalFamilyBalance.toLocaleString()} ₽
                 </div>
               </div>
             </div>
           </div>
         </header>
-        
-        {/* Основная область содержимого */}
+
         <main className="flex-1 overflow-y-auto p-4 sm:p-6">
-          <Outlet />
+          <Outlet context={{ refreshFamilyBalance }} />
         </main>
       </div>
     </div>
