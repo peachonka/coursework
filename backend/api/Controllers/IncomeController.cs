@@ -2,12 +2,15 @@
 using BudgetApi.Models;
 using BudgetApi.Data;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
+using System.Security.Claims;
 
 namespace BudgetApi.Controllers
 {
     [ApiController]
     [Route("api/[controller]")]
+    [Authorize]
     public class IncomesController : ControllerBase
     {
         private readonly AppDbContext _context;
@@ -17,53 +20,63 @@ namespace BudgetApi.Controllers
             _context = context;
         }
 
-        // GET: api/incomes
+        private string? CurrentUserId =>
+            User.FindFirstValue(ClaimTypes.NameIdentifier);
+
+        private Task<string?> GetCurrentFamilyId()
+        {
+            var userId = CurrentUserId;
+
+            return _context.FamilyMembers
+                .Where(m => m.UserId == userId)
+                .Select(m => (string?)m.FamilyId)
+                .FirstOrDefaultAsync();
+        }
+
         [HttpGet]
         public async Task<ActionResult<IEnumerable<Income>>> GetIncomes(
             [FromQuery] string? memberId = null,
             [FromQuery] DateTime? startDate = null,
             [FromQuery] DateTime? endDate = null)
         {
-            try
-            {
-                IQueryable<Income> query = _context.Incomes
-                    .Include(i => i.FamilyMember);
+            var familyId = await GetCurrentFamilyId();
+            if (familyId == null) return Forbid();
 
-                if (!string.IsNullOrEmpty(memberId))
-                    query = query.Where(i => i.FamilyMemberId == memberId);
+            var query = _context.Incomes
+                .Include(i => i.FamilyMember)
+                .Where(i => i.FamilyMember != null &&
+                            i.FamilyMember.FamilyId == familyId);
 
-                if (startDate.HasValue)
-                    query = query.Where(i => i.Date >= startDate.Value.ToUniversalTime());
+            if (!string.IsNullOrEmpty(memberId))
+                query = query.Where(i => i.FamilyMemberId == memberId);
 
-                if (endDate.HasValue)
-                    query = query.Where(i => i.Date <= endDate.Value.ToUniversalTime());
+            if (startDate.HasValue)
+                query = query.Where(i => i.Date >= startDate.Value.ToUniversalTime());
 
-                return Ok(await query.ToListAsync());
-            }
-            catch (Exception ex)
-            {
-                return StatusCode(500, $"Internal server error: {ex.Message}");
-            }
+            if (endDate.HasValue)
+                query = query.Where(i => i.Date <= endDate.Value.ToUniversalTime());
+
+            return Ok(await query.ToListAsync());
         }
 
-        // POST: api/incomes
         [HttpPost]
         public async Task<ActionResult<Income>> PostIncome(
-            [FromBody] IncomeCreateDto incomeDto)
+            [FromBody] IncomeCreateDto dto)
         {
-            if (incomeDto.Amount <= 0)
+            if (dto.Amount <= 0)
                 return BadRequest("Сумма дохода должна быть больше нуля.");
 
-            var member = await _context.FamilyMembers
-                .FirstOrDefaultAsync(m => m.Id == incomeDto.FamilyMemberId);
+            var familyId = await GetCurrentFamilyId();
+            if (familyId == null) return Forbid();
+
+            var member = await _context.FamilyMembers.FirstOrDefaultAsync(
+                m => m.Id == dto.FamilyMemberId && m.FamilyId == familyId);
 
             if (member == null)
-                return NotFound("Участник семьи не найден.");
+                return BadRequest("Участник не принадлежит вашей семье.");
 
-            var account = await _context.Accounts
-                .FirstOrDefaultAsync(a =>
-                    a.FamilyId == member.FamilyId &&
-                    a.AccountType == 0);
+            var account = await _context.Accounts.FirstOrDefaultAsync(
+                a => a.FamilyId == familyId && a.AccountType == 0);
 
             if (account == null)
                 return NotFound("Основной счёт семьи не найден.");
@@ -71,100 +84,89 @@ namespace BudgetApi.Controllers
             var income = new Income
             {
                 Id = Guid.NewGuid().ToString(),
-                Amount = incomeDto.Amount,
-                Type = incomeDto.Type,
-                FamilyMemberId = incomeDto.FamilyMemberId,
-                Date = incomeDto.Date
+                Amount = dto.Amount,
+                Type = dto.Type,
+                FamilyMemberId = member.Id,
+                Date = dto.Date
             };
 
-            account.Balance += incomeDto.Amount;
-
+            account.Balance += dto.Amount;
             _context.Incomes.Add(income);
-
             await _context.SaveChangesAsync();
 
             return Ok(income);
         }
 
-        // PUT: api/incomes/{id}
         [HttpPut("{id}")]
         public async Task<ActionResult<Income>> UpdateIncome(
             string id,
-            [FromBody] IncomeUpdateDto incomeDto)
+            [FromBody] IncomeUpdateDto dto)
         {
-            if (incomeDto.Amount <= 0)
+            if (dto.Amount <= 0)
                 return BadRequest("Сумма дохода должна быть больше нуля.");
+
+            var familyId = await GetCurrentFamilyId();
+            if (familyId == null) return Forbid();
 
             var income = await _context.Incomes
                 .Include(i => i.FamilyMember)
-                .FirstOrDefaultAsync(i => i.Id == id);
+                .FirstOrDefaultAsync(i =>
+                    i.Id == id &&
+                    i.FamilyMember != null &&
+                    i.FamilyMember.FamilyId == familyId);
 
             if (income == null)
                 return NotFound("Доход не найден.");
 
-            var newMember = await _context.FamilyMembers
-                .FirstOrDefaultAsync(m => m.Id == incomeDto.FamilyMemberId);
+            var newMember = await _context.FamilyMembers.FirstOrDefaultAsync(
+                m => m.Id == dto.FamilyMemberId && m.FamilyId == familyId);
 
             if (newMember == null)
-                return NotFound("Участник семьи не найден.");
+                return BadRequest("Участник не принадлежит вашей семье.");
 
-            if (income.FamilyMember == null ||
-                income.FamilyMember.FamilyId != newMember.FamilyId)
-            {
-                return BadRequest(
-                    "Нельзя перенести доход в другую семью.");
-            }
-
-            var account = await _context.Accounts
-                .FirstOrDefaultAsync(a =>
-                    a.FamilyId == newMember.FamilyId &&
-                    a.AccountType == 0);
+            var account = await _context.Accounts.FirstOrDefaultAsync(
+                a => a.FamilyId == familyId && a.AccountType == 0);
 
             if (account == null)
                 return NotFound("Основной счёт семьи не найден.");
 
-            // Корректируем баланс на разницу между старой и новой суммой.
-            account.Balance += incomeDto.Amount - income.Amount;
+            account.Balance += dto.Amount - income.Amount;
 
-            income.Amount = incomeDto.Amount;
-            income.Type = incomeDto.Type;
-            income.Date = incomeDto.Date;
-            income.FamilyMemberId = incomeDto.FamilyMemberId;
+            income.Amount = dto.Amount;
+            income.Type = dto.Type;
+            income.Date = dto.Date;
+            income.FamilyMemberId = newMember.Id;
 
             await _context.SaveChangesAsync();
-
             return Ok(income);
         }
 
-        // DELETE: api/incomes/{id}
         [HttpDelete("{id}")]
         public async Task<IActionResult> DeleteIncome(string id)
         {
+            var familyId = await GetCurrentFamilyId();
+            if (familyId == null) return Forbid();
+
             var income = await _context.Incomes
                 .Include(i => i.FamilyMember)
-                .FirstOrDefaultAsync(i => i.Id == id);
+                .FirstOrDefaultAsync(i =>
+                    i.Id == id &&
+                    i.FamilyMember != null &&
+                    i.FamilyMember.FamilyId == familyId);
 
             if (income == null)
                 return NotFound("Доход не найден.");
 
-            if (income.FamilyMember == null)
-                return BadRequest("Не найден участник семьи для этого дохода.");
-
-            var account = await _context.Accounts
-                .FirstOrDefaultAsync(a =>
-                    a.FamilyId == income.FamilyMember.FamilyId &&
-                    a.AccountType == 0);
+            var account = await _context.Accounts.FirstOrDefaultAsync(
+                a => a.FamilyId == familyId && a.AccountType == 0);
 
             if (account == null)
                 return NotFound("Основной счёт семьи не найден.");
 
-            // При удалении дохода отменяем его влияние на баланс.
             account.Balance -= income.Amount;
-
             _context.Incomes.Remove(income);
 
             await _context.SaveChangesAsync();
-
             return NoContent();
         }
     }

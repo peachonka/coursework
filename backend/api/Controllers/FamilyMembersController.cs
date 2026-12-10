@@ -1,15 +1,17 @@
+
 using BudgetApi.Models;
 using BudgetApi.Data;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
 using System.Security.Claims;
-using Microsoft.AspNetCore.Authorization;
 using System.ComponentModel.DataAnnotations;
 
 namespace BudgetApi.Controllers
 {
     [ApiController]
     [Route("api/familymembers")]
+    [Authorize]
     public class FamilyMembersController : ControllerBase
     {
         private readonly AppDbContext _context;
@@ -19,10 +21,33 @@ namespace BudgetApi.Controllers
             _context = context;
         }
 
+        private string? CurrentUserId =>
+            User.FindFirstValue(ClaimTypes.NameIdentifier);
+
+        private Task<string?> GetCurrentFamilyId()
+        {
+            var userId = CurrentUserId;
+
+            return _context.FamilyMembers
+                .Where(m => m.UserId == userId)
+                .Select(m => (string?)m.FamilyId)
+                .FirstOrDefaultAsync();
+        }
+
+        private Task<bool> IsFamilyOwner(string familyId)
+        {
+            var userId = CurrentUserId;
+
+            return _context.Families.AnyAsync(
+                f => f.Id == familyId && f.CreatorId == userId);
+        }
+
         [HttpGet("current")]
         public async Task<IActionResult> GetCurrentMember()
         {
-            var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+            var userId = CurrentUserId;
+            if (userId == null) return Unauthorized();
+
             var member = await _context.FamilyMembers
                 .FirstOrDefaultAsync(m => m.UserId == userId);
 
@@ -31,81 +56,110 @@ namespace BudgetApi.Controllers
                 : Ok(new { isMember = true, member });
         }
 
-        // GET: api/familymembers
         [HttpGet]
-        public async Task<ActionResult<IEnumerable<FamilyMember>>> GetFamilyMembers([FromQuery] string familyId)
+        public async Task<ActionResult<IEnumerable<FamilyMember>>> GetFamilyMembers(
+            [FromQuery] string familyId)
         {
-            return await _context.FamilyMembers.Where(f => f.FamilyId == familyId).ToListAsync();
+            var currentFamilyId = await GetCurrentFamilyId();
+
+            if (currentFamilyId == null || currentFamilyId != familyId)
+                return Forbid();
+
+            var members = await _context.FamilyMembers
+                .Where(m => m.FamilyId == currentFamilyId)
+                .ToListAsync();
+
+            return Ok(members);
         }
 
-        // POST: api/familymembers
         [HttpPost]
-        public async Task<ActionResult<FamilyMember>> PostFamilyMember([FromBody] FamilyMemberDto memberDto)
+        public async Task<ActionResult<FamilyMember>> PostFamilyMember(
+            [FromBody] FamilyMemberDto dto)
         {
-            if (!ModelState.IsValid || memberDto.Name == null || memberDto.RelationshipType == null || memberDto.FamilyId == null)
-                return BadRequest(ModelState);
+            if (string.IsNullOrWhiteSpace(dto.Name) ||
+                string.IsNullOrWhiteSpace(dto.RelationshipType) ||
+                string.IsNullOrWhiteSpace(dto.FamilyId))
+                return BadRequest("Необходимо указать имя, родство и семью.");
 
-            if (memberDto.UserId == "")
-            {
-                memberDto.UserId = null;
-            }
+            if (!await IsFamilyOwner(dto.FamilyId))
+                return Forbid();
 
+            // UserId нельзя назначать из тела запроса.
+            // Привязка пользователя выполняется через принятие заявки.
             var member = new FamilyMember
             {
-                Name = memberDto.Name,
-                RelationshipType = memberDto.RelationshipType,
-                IncomeTypes = memberDto.IncomeTypes ?? new List<string>(),
-                UserId = memberDto.UserId,
-                FamilyId = memberDto.FamilyId,
-                Role = memberDto.Role ?? "member"
+                Name = dto.Name,
+                RelationshipType = dto.RelationshipType,
+                IncomeTypes = dto.IncomeTypes ?? new List<string>(),
+                UserId = null,
+                FamilyId = dto.FamilyId,
+                Role = "member"
             };
 
             _context.FamilyMembers.Add(member);
             await _context.SaveChangesAsync();
 
-            return CreatedAtAction(nameof(GetFamilyMembers), new { id = member.Id }, member);
+            return Ok(member);
         }
 
         [HttpPut]
-        public async Task<IActionResult> UpdateFamilyMember([FromQuery] string memberId, [FromBody] FamilyMemberDto memberDto)
+        public async Task<IActionResult> UpdateFamilyMember(
+            [FromQuery] string memberId,
+            [FromBody] FamilyMemberDto dto)
         {
-            if (!ModelState.IsValid)
-                return BadRequest(ModelState);
+            var currentFamilyId = await GetCurrentFamilyId();
+            if (currentFamilyId == null) return Forbid();
 
-            if (memberDto.UserId == "")
-            {
-                memberDto.UserId = null;
-            }
+            if (!await IsFamilyOwner(currentFamilyId))
+                return Forbid();
 
-            var member = await _context.FamilyMembers.FindAsync(memberId);
+            var member = await _context.FamilyMembers.FirstOrDefaultAsync(
+                m => m.Id == memberId && m.FamilyId == currentFamilyId);
 
-            if (member == null)
-                return NotFound();
+            if (member == null) return NotFound();
 
-            if (memberDto.Name != null)
-                member.Name = memberDto.Name;
-            if (memberDto.RelationshipType != null)
-                member.RelationshipType = memberDto.RelationshipType;
-            if (memberDto.IncomeTypes != null)
-                member.IncomeTypes = memberDto.IncomeTypes;
-            if (memberDto.Role != null)
-                member.Role = memberDto.Role;
+            if (dto.Name != null)
+                member.Name = dto.Name;
 
-            _context.SaveChanges();
+            if (dto.RelationshipType != null)
+                member.RelationshipType = dto.RelationshipType;
+
+            if (dto.IncomeTypes != null)
+                member.IncomeTypes = dto.IncomeTypes;
+
+            // FamilyId, UserId и Role через этот метод не меняются.
+
+            await _context.SaveChangesAsync();
 
             return Ok(new { Message = "Член семьи обновлен" });
         }
 
-        // DELETE:
         [HttpDelete]
-        public async Task<IActionResult> DeleteFamilyMember([FromQuery] string memberId)
+        public async Task<IActionResult> DeleteFamilyMember(
+            [FromQuery] string memberId)
         {
-            var member = await _context.FamilyMembers.FindAsync(memberId);
-            var currentUserId = User.FindFirstValue(ClaimTypes.NameIdentifier);
-            if (member == null || member.UserId != currentUserId) return NotFound();
+            var currentFamilyId = await GetCurrentFamilyId();
+            if (currentFamilyId == null) return Forbid();
+
+            if (!await IsFamilyOwner(currentFamilyId))
+                return Forbid();
+
+            var member = await _context.FamilyMembers.FirstOrDefaultAsync(
+                m => m.Id == memberId && m.FamilyId == currentFamilyId);
+
+            if (member == null) return NotFound();
 
             _context.FamilyMembers.Remove(member);
-            await _context.SaveChangesAsync();
+
+            try
+            {
+                await _context.SaveChangesAsync();
+            }
+            catch (DbUpdateException)
+            {
+                return BadRequest(
+                    "Нельзя удалить участника, у которого есть связанные доходы или расходы.");
+            }
 
             return NoContent();
         }
@@ -115,15 +169,17 @@ namespace BudgetApi.Controllers
 public class FamilyMemberDto
 {
     [StringLength(50)]
-    public string? Name { get; set; } = null!;
-    
-    public string? RelationshipType { get; set; } = null!;
+    public string? Name { get; set; }
+
+    public string? RelationshipType { get; set; }
 
     public List<string>? IncomeTypes { get; set; }
-    
+
+    // UserId, FamilyId и Role принимаются только для совместимости DTO.
+    // Контроллер не доверяет этим значениям при изменении участника.
     public string? UserId { get; set; }
-    
-    public string? FamilyId { get; set; } = null!;
+
+    public string? FamilyId { get; set; }
 
     public string? Role { get; set; }
 }
